@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import concurrent.futures
+import contextlib
 import hashlib
 import math
 import os
 import re
 import struct
+import zlib
+from collections.abc import Iterator
 from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
@@ -47,6 +52,8 @@ def _center_preview_on_match(data: bytes, start: int, end: int, max_chars: int =
 
 
 def _source_prior(source: str) -> float:
+    if source.startswith("decode:"):
+        return 0.50
     if source.startswith("carve:"):
         return 0.70
     if source == "eof:trailing":
@@ -144,6 +151,92 @@ def _deduplicate_candidates(candidates: list[CtfCandidate]) -> list[CtfCandidate
     return list(by_hash.values()) + no_bytes
 
 
+_MAX_DECODE_DEPTH = 3
+_DECODE_PARENTS = 20
+
+
+def _printable_ratio(data: bytes) -> float:
+    return sum(0x20 <= b <= 0x7E or b in b"\t\r\n" for b in data) / len(data) if data else 0.0
+
+
+def _longest_run(rx: re.Pattern[bytes], data: bytes) -> bytes | None:
+    runs = rx.findall(data[:_SCAN_WINDOW])
+    return max(runs, key=len) if runs else None
+
+
+def _decode_steps(data: bytes) -> Iterator[tuple[str, bytes]]:
+    """One decoding layer: base64 / hex run, zlib-or-gzip stream, and (raw data only) 1-byte XOR."""
+    if run := _longest_run(_BASE64_RUN_RE, data):
+        with contextlib.suppress(binascii.Error):
+            yield "b64", base64.b64decode(run)
+    if run := _longest_run(_HEX_RUN_RE, data):
+        yield "hex", bytes.fromhex(run.decode("ascii"))
+    try:
+        # wbits=47 auto-detects zlib or gzip; cap output to block decompression bombs.
+        out = zlib.decompressobj(47).decompress(data, MAX_CARVE_BYTES + 1)
+        if 0 < len(out) <= MAX_CARVE_BYTES:
+            yield "zlib", out
+    except zlib.error:
+        pass
+
+
+def _xor_steps(data: bytes) -> Iterator[tuple[str, bytes]]:
+    # Only for binary-looking data; a key must turn the head printable to count.
+    if _printable_ratio(data[:64]) >= 0.5:
+        return
+    for key in range(1, 256):
+        table = bytes(b ^ key for b in range(256))
+        if _printable_ratio(data[:64].translate(table)) >= 0.95:
+            yield f"xor{key:02x}", data.translate(table)
+
+
+def _interesting(data: bytes, rx: re.Pattern[bytes] | None) -> bool:
+    return len(data) >= 4 and (
+        any(data.startswith(sig) for _, sig in EMBEDDED_SIGNATURES)
+        or _printable_ratio(data[:4096]) >= 0.9
+        or (rx is not None and rx.search(data) is not None)
+    )
+
+
+def _decode_chain(
+    data: bytes,
+    rx: re.Pattern[bytes] | None,
+    chain: tuple[str, ...] = (),
+) -> Iterator[tuple[str, bytes]]:
+    """Recursively peel encoding layers; yield (chain, bytes) for each interesting result."""
+    steps = list(_decode_steps(data))
+    if not chain:
+        steps += _xor_steps(data)
+    for name, out in steps:
+        if not out or out == data:
+            continue
+        path = (*chain, name)
+        if _interesting(out, rx):
+            yield "+".join(path), out
+        if len(path) < _MAX_DECODE_DEPTH:
+            yield from _decode_chain(out, rx, path)
+
+
+def _decoded_candidates(
+    parents: list[CtfCandidate], rx: re.Pattern[bytes] | None
+) -> list[CtfCandidate]:
+    top = sorted((c for c in parents if c.raw_bytes), key=lambda c: c.confidence, reverse=True)
+    return [
+        _score_candidate(
+            CtfCandidate(
+                source=f"decode:{chain}",
+                confidence=0.0,
+                preview=_clean_preview(out),
+                raw_bytes=out,
+                notes=f"from {p.source}",
+            ),
+            rx,
+        )
+        for p in top[:_DECODE_PARENTS]
+        for chain, out in _decode_chain(p.raw_bytes or b"", rx)
+    ]
+
+
 def _load_for_ctf(path: Path) -> tuple[bytes, CarrierImage | None]:
     raw_bytes = read_carrier_bytes(path)
     try:
@@ -186,8 +279,10 @@ def scan_ctf(
             bitplane_paths = dump_bitplanes(carrier, dump_planes_dir)
 
     scored = [_score_candidate(c, compiled_regex) for c in (tier1_cands + tier2_cands)]
+    scored += _decoded_candidates(scored, compiled_regex)
     deduped = _deduplicate_candidates(scored)
-    deduped.sort(key=lambda c: c.confidence, reverse=True)
+    # Ties (clamped at 1.0) go to the decoded layer: it is the more informative of the pair.
+    deduped.sort(key=lambda c: (c.confidence, c.source.startswith("decode:")), reverse=True)
 
     limited = deduped[:top] if top >= 0 else deduped
 

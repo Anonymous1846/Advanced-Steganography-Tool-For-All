@@ -64,6 +64,42 @@ def test_spoofed_extension_and_eof_trailing_flag(tmp_path: Path) -> None:
     assert "flag{eof_after_spoofed_png}" in top.preview
 
 
+def test_decode_chain_b64_zlib_and_xor(tmp_path: Path) -> None:
+    import base64
+
+    png = _create_noise_png(tmp_path / "base.png").read_bytes()
+    flag = b"flag{layered_decode}"
+
+    layered = tmp_path / "b64zlib.png"
+    layered.write_bytes(png + base64.b64encode(zlib.compress(flag * 3)))
+    top = scan_ctf(layered, regex=r"flag\{[^}]+\}").candidates[0]
+    assert top.source == "decode:b64+zlib"
+    assert flag in (top.raw_bytes or b"")
+
+    xored = tmp_path / "xor.png"
+    xored.write_bytes(png + bytes(b ^ 0xA5 for b in flag * 3))
+    top = scan_ctf(xored, regex=r"flag\{[^}]+\}").candidates[0]
+    assert top.source == "decode:xora5"
+    assert flag in (top.raw_bytes or b"")
+
+
+def test_lsb_column_major_permutation_found(tmp_path: Path) -> None:
+    rng = np.random.default_rng(7)
+    arr = rng.integers(0, 256, size=(40, 60, 3), dtype=np.uint8)
+    flag = b"flag{column_major}"
+    bits = np.unpackbits(np.frombuffer(flag, dtype=np.uint8))  # MSB-first, matches "col" variant
+    col = arr[:, :, 0].T.copy().reshape(-1)  # column-major view of R channel
+    col[: bits.size] = (col[: bits.size] & 0xFE) | bits
+    arr[:, :, 0] = col.reshape(60, 40).T
+    path = tmp_path / "perm.png"
+    Image.fromarray(arr, mode="RGB").save(path, format="PNG")
+
+    report = scan_ctf(path, top=-1)
+    hits = [c for c in report.candidates if c.channel == "R:col" and c.bit_plane == 0]
+    assert hits and flag in (hits[0].raw_bytes or b"")
+    assert all(c.channel != "R" or flag not in (c.raw_bytes or b"") for c in report.candidates)
+
+
 def test_jpeg_eof_trailing_detection(tmp_path: Path) -> None:
     jpg_path = tmp_path / "photo.jpg"
     Image.new("RGB", (32, 32), color=(90, 140, 210)).save(jpg_path, format="JPEG")

@@ -10,7 +10,14 @@ from PIL import Image
 from stego_workbench.core.carrier import CarrierImage
 from stego_workbench.models import CtfCandidate
 
-_DEFAULT_PLANES: tuple[int, ...] = (0, 1, 2)
+_DEFAULT_PLANES: tuple[int, ...] = (0, 1, 2, 3)
+# (suffix, column-major scan, packbits bit order). Empty suffix = original row-major MSB-first.
+# ponytail: every stream is held in RAM; stream per variant if large carriers hit memory limits.
+_VARIANTS: tuple[tuple[str, bool, str], ...] = (
+    ("", False, "big"),
+    ("col", True, "big"),
+    ("lsbf", False, "little"),
+)
 
 
 def _format_preview(data: bytes, max_chars: int = 80) -> str:
@@ -72,20 +79,23 @@ def extract_lsb_streams(
         if not 0 <= plane <= 7:
             raise ValueError(f"bit_plane must be in 0..7, got {plane}")
 
-        for label, indices in specs:
-            bits = ((arr[:, :, indices] >> plane) & 1).astype(np.uint8).reshape(-1)
-            packed = np.packbits(bits, bitorder="big").tobytes()
-            candidates.append(
-                CtfCandidate(
-                    source="tier2:lsb",
-                    channel=label,
-                    bit_plane=plane,
-                    confidence=0.25 if plane == 0 else 0.15,
-                    preview=_format_preview(packed),
-                    raw_bytes=packed,
-                    notes=f"channels={label}; plane={plane}; bytes={len(packed)}",
+        for vname, transpose, bitorder in _VARIANTS:
+            view = arr.transpose(1, 0, 2) if transpose else arr
+            for label, indices in specs:
+                bits = ((view[:, :, indices] >> plane) & 1).astype(np.uint8).reshape(-1)
+                packed = np.packbits(bits, bitorder=bitorder).tobytes()
+                name = f"{label}:{vname}" if vname else label
+                candidates.append(
+                    CtfCandidate(
+                        source="tier2:lsb",
+                        channel=name,
+                        bit_plane=plane,
+                        confidence=0.25 if plane == 0 else 0.15,
+                        preview=_format_preview(packed),
+                        raw_bytes=packed,
+                        notes=f"channels={name}; plane={plane}; bytes={len(packed)}",
+                    )
                 )
-            )
 
     return candidates
 
