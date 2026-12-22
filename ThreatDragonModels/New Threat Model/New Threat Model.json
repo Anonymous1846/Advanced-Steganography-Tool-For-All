@@ -1,11 +1,11 @@
 {
   "version": "2.6.2",
-  "release_version": "",
+  "release_version": "0.1.0",
   "released_at": "2026-11-02",
   "summary": {
-    "title": "New Threat Model",
-    "owner": "",
-    "description": "",
+    "title": "stego_workbench STRIDE Threat Model",
+    "owner": "Security Engineering",
+    "description": "Threat model for stego_workbench covering untrusted carrier ingestion, hardened decoding, CTF/Blue Team analysis, read-only carving, and CI/CD SARIF reporting.",
     "id": 0
   },
   "detail": {
@@ -13,16 +13,264 @@
     "diagrams": [
       {
         "id": 0,
-        "title": "New STRIDE diagram",
+        "title": "stego_workbench Data Flow & STRIDE",
         "diagramType": "STRIDE",
-        "placeholder": "New STRIDE diagram description",
+        "placeholder": "Data flow across untrusted carrier input, hardened loader, analyzers, carve store, and report output",
         "thumbnail": "./public/content/images/thumbnail.stride.jpg",
         "version": "2.6.2",
-        "cells": []
+        "cells": [
+          {
+            "position": { "x": 210, "y": 40 },
+            "size": { "width": 700, "height": 340 },
+            "shape": "trust-boundary-box",
+            "id": "boundary-workbench",
+            "zIndex": 0,
+            "attrs": {
+              "text": { "text": "Trusted Workbench Process" }
+            },
+            "data": {
+              "type": "tm.Boundary",
+              "name": "Trusted Workbench Process",
+              "description": "Local isolated analysis boundary after carrier validation"
+            }
+          },
+          {
+            "position": { "x": 30, "y": 160 },
+            "size": { "width": 150, "height": 80 },
+            "shape": "actor",
+            "id": "actor-untrusted-carrier",
+            "zIndex": 1,
+            "attrs": {
+              "text": { "text": "Untrusted Carrier" }
+            },
+            "data": {
+              "type": "tm.Actor",
+              "name": "Untrusted Carrier",
+              "description": "Arbitrary user-supplied or CTF-supplied PNG/BMP/JPEG files potentially containing polyglots, spoofed extensions, or decompression bombs.",
+              "outOfScope": false,
+              "hasOpenThreats": true,
+              "threats": [
+                {
+                  "id": "t-1",
+                  "title": "Spoofed file extension / polyglot carrier",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "type": "Spoofing",
+                  "description": "Attacker supplies a renamed executable, script, or mismatched image container.",
+                  "mitigation": "detect_magic_format() inspects raw magic bytes independently of filename extension and rejects unknown signatures.",
+                  "modelType": "STRIDE",
+                  "number": 1
+                }
+              ]
+            }
+          },
+          {
+            "position": { "x": 240, "y": 160 },
+            "size": { "width": 160, "height": 80 },
+            "shape": "process",
+            "id": "proc-hardened-loader",
+            "zIndex": 1,
+            "attrs": {
+              "text": { "text": "Hardened Loader" }
+            },
+            "data": {
+              "type": "tm.Process",
+              "name": "Hardened Loader",
+              "description": "core/carrier.py & core/security.py: enforces MAX_FILE_BYTES, MAX_IMAGE_PIXELS, PNG CRC verification, and bounded reads.",
+              "outOfScope": false,
+              "hasOpenThreats": true,
+              "threats": [
+                {
+                  "id": "t-2",
+                  "title": "Decompression bomb / memory exhaustion (DoS)",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "type": "Denial of service",
+                  "description": "Crafted PNG/BMP headers or zTXt chunks trigger massive pixel or zlib allocations.",
+                  "mitigation": "MAX_FILE_BYTES (50MB), MAX_IMAGE_PIXELS (50MP), DecompressionBombWarning escalated to CarrierSecurityError, and safe_zlib_decompress() capped at MAX_CARVE_BYTES (10MB).",
+                  "modelType": "STRIDE",
+                  "number": 2
+                },
+                {
+                  "id": "t-3",
+                  "title": "Malformed/truncated header crash",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "type": "Tampering",
+                  "description": "Truncated IDAT/missing IEND or corrupt chunk lengths cause decoder errors.",
+                  "mitigation": "validate_png_chunks() checks chunk bounds/CRCs and Pillow LOAD_TRUNCATED_IMAGES=False raises structured MalformedCarrierError.",
+                  "modelType": "STRIDE",
+                  "number": 3
+                }
+              ]
+            }
+          },
+          {
+            "position": { "x": 460, "y": 160 },
+            "size": { "width": 170, "height": 80 },
+            "shape": "process",
+            "id": "proc-analyzers",
+            "zIndex": 1,
+            "attrs": {
+              "text": { "text": "CTF / Defend Analyzers" }
+            },
+            "data": {
+              "type": "tm.Process",
+              "name": "CTF / Defend Analyzers",
+              "description": "Tier 1 structural, Tier 2 LSB sweep, Tier 3 statistical estimators (Chi2/RS/SPA), and Argon2id+AEAD cracker.",
+              "outOfScope": false,
+              "hasOpenThreats": true,
+              "threats": [
+                {
+                  "id": "t-4",
+                  "title": "Numerical division-by-zero / NaN poisoning",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "type": "Denial of service",
+                  "description": "Solid single-color or degenerate images cause zero denominators in Chi2, RS, or SPA.",
+                  "mitigation": "All Tier 3 estimators guard against ptp==0, <4 unique values, zero active pairs, and non-finite roots.",
+                  "modelType": "STRIDE",
+                  "number": 4
+                },
+                {
+                  "id": "t-5",
+                  "title": "Weak encryption or unauthenticated ciphertext",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "type": "Information disclosure",
+                  "description": "Legacy ciphers or unauthenticated modes expose payloads or permit silent bit-flip tampering.",
+                  "mitigation": "Only Argon2id (64 MiB, 3 iter, 4 lanes) + AES-256-GCM / ChaCha20-Poly1305 AEAD are supported, raising InvalidTag on 1-bit tampering.",
+                  "modelType": "STRIDE",
+                  "number": 5
+                }
+              ]
+            }
+          },
+          {
+            "position": { "x": 460, "y": 290 },
+            "size": { "width": 170, "height": 70 },
+            "shape": "store",
+            "id": "store-carve",
+            "zIndex": 1,
+            "attrs": {
+              "text": { "text": "Read-Only Carve Store" }
+            },
+            "data": {
+              "type": "tm.Store",
+              "name": "Read-Only Carve Store",
+              "description": "Sanitized directory storing carved embedded payloads as <sha256[:16]>.bin without execution or archive extraction.",
+              "outOfScope": false,
+              "hasOpenThreats": true,
+              "threats": [
+                {
+                  "id": "t-6",
+                  "title": "Path traversal or accidental payload execution",
+                  "status": "Mitigated",
+                  "severity": "Critical",
+                  "type": "Elevation of privilege",
+                  "description": "Carved filenames from embedded metadata or auto-opening carved archives/executables compromises host.",
+                  "mitigation": "Carved slices are capped at MAX_CARVE_BYTES, named strictly <sha256[:16]>.bin, and never executed or auto-extracted.",
+                  "modelType": "STRIDE",
+                  "number": 6
+                }
+              ]
+            }
+          },
+          {
+            "position": { "x": 700, "y": 160 },
+            "size": { "width": 170, "height": 80 },
+            "shape": "store",
+            "id": "store-output",
+            "zIndex": 1,
+            "attrs": {
+              "text": { "text": "SARIF / JSON Output" }
+            },
+            "data": {
+              "type": "tm.Store",
+              "name": "SARIF / JSON Output",
+              "description": "Structured audit logs and CI/CD artifacts (Pydantic JSON, CSV, SARIF v2.1.0).",
+              "outOfScope": false,
+              "hasOpenThreats": true,
+              "threats": [
+                {
+                  "id": "t-7",
+                  "title": "Audit trail omission or crash on binary findings",
+                  "status": "Mitigated",
+                  "severity": "Low",
+                  "type": "Repudiation",
+                  "description": "Non-UTF-8 raw bytes or single corrupt files crash batch reporting and suppress CI/CD alerts.",
+                  "mitigation": "Per-file error isolation in defend_scan(), base64 JSON byte serialization, SARIF v2.1.0 rule mapping, and exit code 1 on threshold breach.",
+                  "modelType": "STRIDE",
+                  "number": 7
+                }
+              ]
+            }
+          },
+          {
+            "shape": "flow",
+            "id": "flow-carrier-to-loader",
+            "source": { "cell": "actor-untrusted-carrier" },
+            "target": { "cell": "proc-hardened-loader" },
+            "zIndex": 2,
+            "attrs": {
+              "text": { "text": "Raw Carrier Bytes" }
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Raw Carrier Bytes",
+              "description": "Bounded read up to MAX_FILE_BYTES"
+            }
+          },
+          {
+            "shape": "flow",
+            "id": "flow-loader-to-analyzers",
+            "source": { "cell": "proc-hardened-loader" },
+            "target": { "cell": "proc-analyzers" },
+            "zIndex": 2,
+            "attrs": {
+              "text": { "text": "Validated CarrierImage" }
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Validated CarrierImage",
+              "description": "Verified image and raw buffer"
+            }
+          },
+          {
+            "shape": "flow",
+            "id": "flow-analyzers-to-carve",
+            "source": { "cell": "proc-analyzers" },
+            "target": { "cell": "store-carve" },
+            "zIndex": 2,
+            "attrs": {
+              "text": { "text": "Sanitized Carved Bytes" }
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Sanitized Carved Bytes",
+              "description": "SHA-256 named .bin files"
+            }
+          },
+          {
+            "shape": "flow",
+            "id": "flow-analyzers-to-output",
+            "source": { "cell": "proc-analyzers" },
+            "target": { "cell": "store-output" },
+            "zIndex": 2,
+            "attrs": {
+              "text": { "text": "RiskReport / SARIF" }
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "RiskReport / SARIF",
+              "description": "Structured JSON, CSV, or SARIF v2.1.0 report"
+            }
+          }
+        ]
       }
     ],
     "diagramTop": 1,
-    "reviewer": "",
-    "threatTop": 0
+    "reviewer": "Security Engineering",
+    "threatTop": 7
   }
 }
